@@ -1,0 +1,63 @@
+import { createContext, useContext, useEffect, useState, ReactNode } from "react";
+import type { Session, User } from "@supabase/supabase-js";
+import { supabase } from "@/integrations/supabase/client";
+
+interface AuthCtx {
+  user: User | null;
+  session: Session | null;
+  loading: boolean;
+  isAdmin: boolean;
+  signOut: () => Promise<void>;
+}
+
+const Ctx = createContext<AuthCtx>({
+  user: null, session: null, loading: true, isAdmin: false, signOut: async () => {},
+});
+
+export const AuthProvider = ({ children }: { children: ReactNode }) => {
+  const [session, setSession] = useState<Session | null>(null);
+  const [user, setUser] = useState<User | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [isAdmin, setIsAdmin] = useState(false);
+
+  useEffect(() => {
+    // Setup listener BEFORE getSession (per Supabase best practices)
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, s) => {
+      setSession(s);
+      setUser(s?.user ?? null);
+      // Defer role lookup to avoid deadlocks
+      if (s?.user) {
+        setTimeout(() => {
+          supabase.from("user_roles").select("role").eq("user_id", s.user.id).then(({ data }) => {
+            setIsAdmin(!!data?.some((r) => r.role === "admin"));
+          });
+        }, 0);
+      } else {
+        setIsAdmin(false);
+      }
+    });
+
+    supabase.auth.getSession().then(({ data: { session: s } }) => {
+      setSession(s);
+      setUser(s?.user ?? null);
+      if (s?.user) {
+        supabase.from("user_roles").select("role").eq("user_id", s.user.id).then(({ data }) => {
+          setIsAdmin(!!data?.some((r) => r.role === "admin"));
+        });
+      }
+      setLoading(false);
+    });
+
+    return () => subscription.unsubscribe();
+  }, []);
+
+  const signOut = async () => { await supabase.auth.signOut(); };
+
+  return (
+    <Ctx.Provider value={{ user, session, loading, isAdmin, signOut }}>
+      {children}
+    </Ctx.Provider>
+  );
+};
+
+export const useAuth = () => useContext(Ctx);
